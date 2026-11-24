@@ -17,10 +17,14 @@ final class WorkspaceModel: ObservableObject {
     @Published var expandedDBs: Set<String> = []
     @Published var statusMessage: String?
     @Published private(set) var sandboxSyncing = false
+    /// 概览页“刷新”（只解密本地镜像、不同步沙盒）进行中。
+    @Published private(set) var localRefreshing = false
     @Published var emoticonLocalKey: Data?
     @Published var emoticonSeed: String?
     @Published var emoticonKeyStatus: String?
     @Published var emoticonAccessDenied = false
+    /// 每次 rescan（含顶栏刷新同步）自增，驱动依赖磁盘数据的页面重新加载。
+    @Published private(set) var dataRevision = 0
 
     private let defaults = UserDefaults.standard
     private var didBootstrap = false
@@ -102,7 +106,57 @@ final class WorkspaceModel: ObservableObject {
         rescan()
     }
 
+    /// 概览页“刷新”：不读取WeChat沙盒，只把本地已同步的镜像重新解密并扫描。
+    func refreshLocalData() {
+        guard !localRefreshing, !sandboxSyncing else { return }
+        Task { await performLocalRefresh() }
+    }
+
+    private func performLocalRefresh() async {
+        let capture = CaptureService.shared
+        guard capture.beginSync("概览刷新：解密本地已同步数据（不读取WeChat沙盒）") else {
+            statusMessage = "已有抓取或同步任务正在运行，请稍后再试"
+            return
+        }
+        localRefreshing = true
+        defer { localRefreshing = false }
+
+        guard let repoRoot, let dataRoot else {
+            capture.note("抓取流水线不可用，仅重新扫描本地数据", level: .warning)
+            capture.endSync()
+            rescan()
+            return
+        }
+        let decryptScript = repoRoot.appendingPathComponent("scripts/decrypt-dbs.sh")
+        guard FileManager.default.fileExists(atPath: decryptScript.path) else {
+            capture.note("未找到 decrypt-dbs.sh，仅重新扫描本地数据", level: .warning)
+            capture.endSync()
+            rescan()
+            return
+        }
+
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+        capture.note("解密目标：\(dataRoot.path)")
+        statusMessage = "正在解密本地已同步的数据…"
+        let result = await Self.runLoggedStep(
+            capture,
+            script: decryptScript,
+            arguments: ["--out", dataRoot.path],
+            environment: environment
+        )
+        if result.code != 0 {
+            capture.note("解密脚本退出，code=\(result.code)", level: .error)
+            statusMessage = "本地解密失败，详见「一键抓取」日志"
+        } else {
+            capture.note("本地解密完成，已重新扫描", level: .success)
+        }
+        rescan()
+    }
+
     func rescan() {
+        dataRevision &+= 1
         refreshAccounts()
         guard let dataRoot else {
             databases = []
@@ -130,7 +184,7 @@ final class WorkspaceModel: ObservableObject {
     /// 顶栏刷新入口：把沙盒里当前登录账号的最新数据同步到 out/<wxid>/ 对应账号目录，
     /// 重新解密明文副本，最后走一遍 rescan()（内部已包含账号列表刷新）。
     func syncSandboxAndRescan() {
-        guard !sandboxSyncing else { return }
+        guard !sandboxSyncing, !localRefreshing else { return }
         Task { await performSandboxSync() }
     }
 
@@ -138,19 +192,50 @@ final class WorkspaceModel: ObservableObject {
         // 先刷新账号列表，保证按沙盒登录账号匹配目录时拿到的是最新列表。
         refreshAccounts()
 
+        let capture = CaptureService.shared
+        guard capture.beginSync("顶栏刷新：同步WeChat沙盒数据") else {
+            statusMessage = "已有抓取或同步任务正在运行，请稍后再试"
+            return
+        }
+        sandboxSyncing = true
+        defer { sandboxSyncing = false }
+
         guard let outRoot, let repoRoot, !accounts.isEmpty else {
+            capture.note("没有已抓取的账号目录，跳过同步", level: .warning)
+            capture.endSync()
             rescan()
             return
         }
         let scripts = repoRoot.appendingPathComponent("scripts", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: scripts.appendingPathComponent("just-sync-sandbox.sh").path) else {
-            rescan()   // 旧版流水线没有同步脚本，退回纯刷新
+        let syncScript = scripts.appendingPathComponent("just-sync-sandbox.sh")
+        guard FileManager.default.fileExists(atPath: syncScript.path) else {
+            capture.note("旧版流水线没有同步脚本，仅重新扫描本地数据", level: .warning)
+            capture.endSync()
+            rescan()
             return
         }
 
         let docs = Self.sandboxDocumentsDirectory()
         guard let target = sandboxSyncTarget(outRoot: outRoot) else {
+            capture.note("沙盒登录的账号尚未抓取过，请先在「一键抓取」里导出该账号", level: .error)
+            capture.endSync()
             statusMessage = "沙盒登录的账号尚未抓取过：请先在「一键抓取」里导出该账号，再同步"
+            rescan()
+            return
+        }
+
+        let decryptScript = scripts.appendingPathComponent("decrypt-dbs.sh")
+        let syncArguments = ["--src", docs.path, "--out", target.path]
+        let decryptArguments = ["--out", target.path]
+
+        guard Self.sandboxSourceIsReadable(docs) else {
+            emoticonAccessDenied = true
+            capture.note("无法读取WeChat沙盒数据。请为 ImWeChatInspector 授予「完全磁盘访问权限」后重试（Xcode 重新构建后可能需要重新授权）。", level: .error)
+            capture.note("也可以在终端手动执行下面的命令（终端同样需要完全磁盘访问权限，且已安装 sqlcipher）：", level: .info)
+            capture.note(CaptureService.commandLine(script: syncScript, arguments: syncArguments), level: .info)
+            capture.note(CaptureService.commandLine(script: decryptScript, arguments: decryptArguments), level: .info)
+            capture.endSync()
+            statusMessage = "无法读取WeChat沙盒数据，同步未执行。请授予「完全磁盘访问权限」后重试。"
             rescan()
             return
         }
@@ -158,31 +243,63 @@ final class WorkspaceModel: ObservableObject {
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-        sandboxSyncing = true
-        defer { sandboxSyncing = false }
-
+        capture.note("同步目标：\(target.path)")
         statusMessage = "正在从沙盒同步 \(target.lastPathComponent) 的数据…"
-        let sync = await Self.runScript(
-            scripts.appendingPathComponent("just-sync-sandbox.sh"),
-            arguments: ["--src", docs.path, "--out", target.path],
+        let sync = await Self.runLoggedStep(
+            capture,
+            script: syncScript,
+            arguments: syncArguments,
             environment: environment
         )
-        guard sync.exitCode == 0 else {
-            statusMessage = "沙盒同步失败：" + Self.outputTail(sync.output)
+        guard sync.code == 0 else {
+            capture.note("沙盒同步脚本退出，code=\(sync.code)", level: .error)
+            statusMessage = "沙盒同步失败，详见「一键抓取」日志"
+            rescan()
+            return
+        }
+        if sync.output.contains("完成 0 个库") || sync.output.contains("! 复制失败") {
+            emoticonAccessDenied = true
+            capture.note("同步没有复制到任何数据库：App 未获得读取WeChat容器的权限。", level: .error)
+            capture.note("可以在终端手动执行下面的命令：", level: .info)
+            capture.note(CaptureService.commandLine(script: syncScript, arguments: syncArguments), level: .info)
+            capture.note(CaptureService.commandLine(script: decryptScript, arguments: decryptArguments), level: .info)
+            statusMessage = "沙盒同步没有复制到任何数据库：请授予「完全磁盘访问权限」后重试。"
             rescan()
             return
         }
 
+        capture.note("同步完成，正在解密数据库…")
         statusMessage = "同步完成，正在解密数据库…"
-        let decrypt = await Self.runScript(
-            scripts.appendingPathComponent("decrypt-dbs.sh"),
-            arguments: ["--out", target.path],
+        let decrypt = await Self.runLoggedStep(
+            capture,
+            script: decryptScript,
+            arguments: decryptArguments,
             environment: environment
         )
-        if decrypt.exitCode != 0 {
-            statusMessage = "解密失败：" + Self.outputTail(decrypt.output)
+        if decrypt.code != 0 {
+            capture.note("解密脚本退出，code=\(decrypt.code)", level: .error)
+            statusMessage = "解密失败，详见「一键抓取」日志"
+        } else {
+            capture.note("同步与解密完成", level: .success)
         }
         rescan()
+    }
+
+    private static func runLoggedStep(
+        _ capture: CaptureService,
+        script: URL,
+        arguments: [String],
+        environment: [String: String]
+    ) async -> (code: Int32, output: String) {
+        await withCheckedContinuation { continuation in
+            let started = capture.runSyncScript(script, arguments: arguments, environment: environment) { code, output in
+                continuation.resume(returning: (code, output))
+            }
+            if !started {
+                capture.note("无法启动脚本：\(script.lastPathComponent)", level: .error)
+                continuation.resume(returning: (-1, ""))
+            }
+        }
     }
 
     /// 目标账号目录：优先沙盒当前登录账号对应的 out/<wxid>/；
@@ -216,6 +333,29 @@ final class WorkspaceModel: ObservableObject {
             .appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents", isDirectory: true)
     }
 
+    /// TCC 下目录可能 stat 得到但读不了内容；用真实读取做探测，
+    /// 避免同步脚本把 0 个库也当成功。
+    private static func sandboxSourceIsReadable(_ docs: URL) -> Bool {
+        let fm = FileManager.default
+        let root = docs.appendingPathComponent("xwechat_files", isDirectory: true)
+        guard let accounts = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey]
+        ) else { return false }
+        for account in accounts {
+            let db = account.appendingPathComponent("db_storage/emoticon/emoticon.db")
+            guard fm.fileExists(atPath: db.path) else { continue }
+            return canReadFileHead(db)
+        }
+        return true
+    }
+
+    private static func canReadFileHead(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 16)) != nil
+    }
+
     /// 与 dumper 的 login_intersection_account 同规则：app_data/login 与
     /// xwechat_files/all_users/login 下的 wxid_ 目录交集唯一时，即为当前登录账号。
     static func sandboxLoggedInWxid() -> String? {
@@ -246,38 +386,6 @@ final class WorkspaceModel: ObservableObject {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    private static func runScript(
-        _ url: URL,
-        arguments: [String],
-        environment: [String: String]
-    ) async -> (output: String, exitCode: Int32) {
-        await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/bash")
-            process.arguments = [url.path] + arguments
-            process.environment = environment
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            do {
-                try process.run()
-            } catch {
-                return ("脚本启动失败：\(error.localizedDescription)", -1)
-            }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (String(data: data, encoding: .utf8) ?? "", process.terminationStatus)
-        }.value
-    }
-
-    private static func outputTail(_ output: String, maxLines: Int = 4) -> String {
-        output
-            .split(whereSeparator: \.isNewline)
-            .map(String.init)
-            .filter { !$0.isEmpty }
-            .suffix(maxLines)
-            .joined(separator: "；")
-    }
 
     /// 抓取先写到 out/.staging-<ts>/，完成后再按登录账号并入 out/<wxid>/。
     func prepareCaptureStaging() -> URL? {

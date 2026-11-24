@@ -37,6 +37,9 @@ final class CaptureService: ObservableObject {
     @Published private(set) var installingDependency = false
     @Published private(set) var exitCode: Int32?
     @Published private(set) var elapsedSeconds = 0
+    /// 顶栏刷新（沙盒同步）期间为 true，日志与本服务共用同一个视图。
+    @Published private(set) var syncing = false
+    @Published private(set) var syncTitle: String?
     @Published var lastError: String?
     @Published var waitSeconds = 900
 
@@ -44,6 +47,7 @@ final class CaptureService: ObservableObject {
         case idle
         case installingDependency
         case capture
+        case sync
     }
 
     private var phase: Phase = .idle
@@ -52,9 +56,10 @@ final class CaptureService: ObservableObject {
     private var process: Process?
     private var pipe: Pipe?
     private var partialLine = ""
+    private var runBuffer = ""
     private var timer: Timer?
     private var startedAt: Date?
-    private var didFinishHandler: (() -> Void)?
+    private var didFinishHandler: ((Int32, String) -> Void)?
 
     var weChatRunning: Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").isEmpty
@@ -70,6 +75,8 @@ final class CaptureService: ObservableObject {
         elapsedSeconds = 0
         wasCanceled = false
         installingDependency = false
+        syncing = false
+        syncTitle = nil
         phase = .idle
         pendingLaunch = nil
 
@@ -151,7 +158,7 @@ final class CaptureService: ObservableObject {
             arguments: [script.path],
             currentDirectory: repoRoot,
             environment: environment,
-            onFinish: onFinish
+            onFinish: { _, _ in onFinish() }
         )
         if started {
             append("$ bash scripts/run-all.sh  (WX_DUMP_DIR=\(dumpRoot.path))", level: .info)
@@ -164,7 +171,7 @@ final class CaptureService: ObservableObject {
         arguments: [String],
         currentDirectory: URL,
         environment: [String: String],
-        onFinish: (() -> Void)? = nil
+        onFinish: ((Int32, String) -> Void)? = nil
     ) -> Bool {
         let process = Process()
         process.executableURL = executable
@@ -178,6 +185,7 @@ final class CaptureService: ObservableObject {
         self.pipe = pipe
         self.process = process
         self.didFinishHandler = onFinish
+        self.runBuffer = ""
         self.startedAt = Date()
 
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -208,6 +216,19 @@ final class CaptureService: ObservableObject {
             cleanup()
             return false
         }
+    }
+
+    /// 日志里输出的可直接复制到终端执行的命令。
+    static func commandLine(script: URL, arguments: [String]) -> String {
+        "bash " + ([script.path] + arguments).map(shellQuote).joined(separator: " ")
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:@%+")
+        if !value.isEmpty, value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
+            return value
+        }
+        return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private static func locateExecutable(_ name: String, environment: [String: String]) -> String? {
@@ -271,6 +292,55 @@ final class CaptureService: ObservableObject {
         }
     }
 
+    /// 顶栏刷新入口：日志写入与“开始抓取”相同的一键抓取日志视图。
+    @discardableResult
+    func beginSync(_ title: String) -> Bool {
+        guard !running else { return false }
+        lastError = nil
+        exitCode = nil
+        lines.removeAll()
+        partialLine = ""
+        elapsedSeconds = 0
+        wasCanceled = false
+        installingDependency = false
+        phase = .sync
+        syncing = true
+        syncTitle = title
+        append("── \(title) ──", level: .info)
+        return true
+    }
+
+    @discardableResult
+    func runSyncScript(
+        _ script: URL,
+        arguments: [String],
+        environment: [String: String],
+        onFinish: @escaping (Int32, String) -> Void
+    ) -> Bool {
+        guard !running else { return false }
+        phase = .sync
+        syncing = true
+        append(Self.commandLine(script: script, arguments: arguments), level: .info)
+        return launchProcess(
+            executable: URL(fileURLWithPath: "/bin/bash"),
+            arguments: [script.path] + arguments,
+            currentDirectory: script.deletingLastPathComponent(),
+            environment: environment,
+            onFinish: onFinish
+        )
+    }
+
+    func note(_ text: String, level: CaptureLogLine.Level = .info) {
+        append(text, level: level)
+    }
+
+    /// 没有启动脚本就提前结束时（权限/目标缺失），复位同步状态。
+    func endSync() {
+        syncing = false
+        syncTitle = nil
+        if phase == .sync { phase = .idle }
+    }
+
     func cancel() {
         guard let process, process.isRunning else { return }
         wasCanceled = true
@@ -283,6 +353,7 @@ final class CaptureService: ObservableObject {
     }
 
     private func consume(_ chunk: String) {
+        runBuffer += chunk
         partialLine += chunk
         while let newlineIndex = partialLine.firstIndex(of: "\n") {
             let line = String(partialLine[..<newlineIndex])
@@ -311,6 +382,7 @@ final class CaptureService: ObservableObject {
         }
         running = false
         stopTimer()
+        let output = runBuffer
 
         switch phase {
         case .installingDependency:
@@ -343,7 +415,19 @@ final class CaptureService: ObservableObject {
             let handler = didFinishHandler
             didFinishHandler = nil
             cleanup()
-            handler?()
+            handler?(code, output)
+        case .sync:
+            exitCode = code
+            syncing = false
+            syncTitle = nil
+            if wasCanceled {
+                wasCanceled = false
+                append("已取消同步", level: .warning)
+            }
+            let handler = didFinishHandler
+            didFinishHandler = nil
+            cleanup()
+            handler?(code, output)
         case .idle:
             cleanup()
         }

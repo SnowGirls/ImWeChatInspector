@@ -169,6 +169,22 @@ struct OverviewView: View {
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
+
+                if model.localRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button {
+                        model.refreshLocalData()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .disabled(model.sandboxSyncing || capture.running)
+                    .help("重新解密并扫描本地已同步的数据，不读取WeChat沙盒")
+                }
+
                 Spacer()
             }
         }

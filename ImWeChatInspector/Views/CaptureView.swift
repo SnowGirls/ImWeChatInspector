@@ -91,7 +91,7 @@ struct CaptureView: View {
                     Label("开始抓取", systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.repoRoot == nil || model.outRoot == nil)
+                .disabled(model.repoRoot == nil || model.outRoot == nil || capture.syncing)
             }
         }
     }
@@ -102,6 +102,8 @@ struct CaptureView: View {
             banner(error, systemImage: "exclamationmark.triangle.fill", tint: .red)
         } else if capture.installingDependency {
             banner("未检测到 sqlcipher，正在通过 Homebrew 自动安装，完成后会自动开始抓取…", systemImage: "shippingbox", tint: .blue)
+        } else if capture.syncing {
+            banner("\(capture.syncTitle ?? "正在刷新数据")…日志实时输出在下方", systemImage: "arrow.triangle.2.circlepath", tint: .blue)
         } else if capture.running {
             banner("等待WeChat登录并打开会话…日志实时输出在下方", systemImage: "hourglass", tint: .blue)
         } else if let code = capture.exitCode {
@@ -144,7 +146,7 @@ struct CaptureView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if capture.lines.isEmpty {
-                            Text("尚无日志。点击“开始抓取”后，脚本输出会实时显示在这里。")
+                            Text("尚无日志。点击“开始抓取”或顶栏的刷新按钮后，脚本输出会实时显示在这里。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                                 .padding(.vertical, 6)

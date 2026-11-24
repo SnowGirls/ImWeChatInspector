@@ -31,6 +31,10 @@ struct EmojiGridView: View {
         return result
     }
 
+    private var reloadToken: String {
+        (model.emoticonDatabase?.id ?? "none") + "#\(model.dataRevision)"
+    }
+
     private var filtered: [EmoticonItem] {
         items.filter { item in
             let matchesPackage: Bool
@@ -68,7 +72,7 @@ struct EmojiGridView: View {
                 exportStatusBar
             }
         }
-        .task(id: model.emoticonDatabase?.id) {
+        .task(id: reloadToken) {
             if model.emoticonLocalKey == nil {
                 model.resolveEmoticonLocalKey()
             }

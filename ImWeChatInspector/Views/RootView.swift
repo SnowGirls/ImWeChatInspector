@@ -59,7 +59,7 @@ struct RootView: View {
         .task { model.bootstrap() }
         .toolbar {
             ToolbarItem {
-                if model.sandboxSyncing {
+                if model.sandboxSyncing || model.localRefreshing {
                     ProgressView()
                         .controlSize(.small)
                 } else {
