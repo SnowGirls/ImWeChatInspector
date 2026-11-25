@@ -5,12 +5,12 @@ private let forceEmojiHover = ProcessInfo.processInfo.arguments.contains("--emoj
 
 struct EmojiGridView: View {
     @ObservedObject var model: WorkspaceModel
+    @ObservedObject private var navigation = NavigationState.shared
 
     @State private var items: [EmoticonItem] = []
     @State private var loading = false
     @State private var errorText: String?
     @State private var selected = Set<String>()
-    @State private var packageFilter = "__mine__"
     @State private var searchText = ""
     @State private var exporting = false
     @State private var exportProgress = 0
@@ -38,13 +38,15 @@ struct EmojiGridView: View {
     private var filtered: [EmoticonItem] {
         items.filter { item in
             let matchesPackage: Bool
-            switch packageFilter {
+            switch navigation.emojiFilter {
             case "__all__":
                 matchesPackage = true
             case "__mine__":
-                matchesPackage = item.packageID == nil
+                matchesPackage = item.origin == .favorite
+            case "__chat__":
+                matchesPackage = item.origin == .chat
             default:
-                matchesPackage = item.packageID == packageFilter
+                matchesPackage = item.packageID == navigation.emojiFilter
             }
             guard matchesPackage else { return false }
             let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -130,9 +132,10 @@ struct EmojiGridView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
 
-            Picker("", selection: $packageFilter) {
+            Picker("", selection: $navigation.emojiFilter) {
                 Text("全部").tag("__all__")
                 Text("我的表情").tag("__mine__")
+                Text("聊天表情").tag("__chat__")
                 ForEach(packages, id: \.id) { package in
                     Text(package.name).tag(package.id)
                 }
@@ -298,28 +301,40 @@ struct EmojiGridView: View {
     }
 
     private func load() {
-        guard let database = model.emoticonDatabase else {
-            items = []
-            errorText = "没有找到 db_storage/emoticon/emoticon_decrypted.db，请先完成一键抓取"
-            return
-        }
+        let databases = model.databases
+        let database = model.emoticonDatabase
         loading = true
         errorText = nil
         Task.detached(priority: .userInitiated) {
-            do {
-                let loaded = try EmoticonCatalog.load(from: database)
-                await MainActor.run {
-                    self.items = loaded
-                    self.loading = false
-                    self.errorText = loaded.isEmpty ? "表情库里没有自定义表情或已安装表情包" : nil
+            var loaded: [EmoticonItem] = []
+            var libraryError: Error?
+            if let database {
+                do {
+                    loaded = try EmoticonCatalog.load(from: database)
+                } catch {
+                    libraryError = error
                 }
+            }
+            // emoticon.db 优先：聊天表情只补它没有的 md5。
+            let chat = ChatEmoticonCatalog.scan(from: databases, excluding: Set(loaded.map(\.md5)))
+            // 收藏/表情包表内没有时间字段，用它们出现在聊天里的时间补全，便于统一按时间排序。
+            loaded = loaded.map { item in item.withTimestamp(chat.times[item.md5]) }
+            loaded += chat.items
+            loaded = EmoticonItem.sortedNewestFirst(loaded)
+
+            await MainActor.run {
+                self.items = loaded
+                self.loading = false
+                if let libraryError {
+                    self.errorText = libraryError.localizedDescription
+                } else if loaded.isEmpty {
+                    self.errorText = "表情库里没有自定义表情、已安装表情包或聊天表情"
+                } else {
+                    self.errorText = nil
+                }
+            }
+            if libraryError == nil, let database {
                 await self.attachStickerHubURLs(to: loaded, databaseID: database.id)
-            } catch {
-                await MainActor.run {
-                    self.items = []
-                    self.loading = false
-                    self.errorText = error.localizedDescription
-                }
             }
         }
     }
@@ -492,6 +507,7 @@ private struct EmojiCell: View {
                 .foregroundStyle(isSelected ? .primary : .secondary)
         }
         .contentShape(Rectangle())
+        .help(tooltip)
         .task(id: taskID) {
             failed = false
             var decoded: NSImage?
@@ -515,6 +531,14 @@ private struct EmojiCell: View {
                 failed = finalImage == nil
             }
         }
+    }
+
+    private var tooltip: String {
+        var lines = [item.displayName]
+        if let stamp = item.timestampText { lines.append("时间：\(stamp)") }
+        if let packageName = item.packageName { lines.append("来源：\(packageName)") }
+        lines.append("md5：\(item.md5)")
+        return lines.joined(separator: "\n")
     }
 
     private enum HoverIcon {

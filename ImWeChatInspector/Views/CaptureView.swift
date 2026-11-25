@@ -3,6 +3,8 @@ import AppKit
 
 struct CaptureView: View {
     @ObservedObject var model: WorkspaceModel
+    /// 嵌入概览页下半部分时为 true（日志框固定高度，避免与外层滚动冲突）。
+    var embedded = false
     @ObservedObject private var capture = CaptureService.shared
 
     @State private var showDetails = true
@@ -15,8 +17,8 @@ struct CaptureView: View {
             statusRow
             logConsole
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(embedded ? 0 : 20)
+        .frame(maxWidth: .infinity, maxHeight: embedded ? nil : .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
@@ -113,7 +115,7 @@ struct CaptureView: View {
                 banner("抓取未完成（exit \(code)），请查看日志；密钥和镜像可能已部分保存", systemImage: "exclamationmark.triangle.fill", tint: .orange)
             }
         } else if capture.weChatRunning {
-            banner("检测到WeChat正在运行，开始抓取前需要先退出WeChat", systemImage: "exclamationmark.circle", tint: .orange)
+            banner("检测到WeChat正在运行，开始抓取前需要/最好先退出WeChat", systemImage: "exclamationmark.circle", tint: .orange)
         }
     }
 
@@ -135,7 +137,16 @@ struct CaptureView: View {
                 Text("日志")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
+                Text("共 \(capture.lines.count) 行")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
                 Spacer()
+                Button("清空") {
+                    capture.clearLog()
+                }
+                .controlSize(.small)
+                .disabled(capture.lines.isEmpty || capture.running)
+                .help("清空日志面板")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -177,7 +188,8 @@ struct CaptureView: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(.quaternary, lineWidth: 1)
         )
-        .frame(maxHeight: .infinity)
+        .frame(height: embedded ? 320 : nil)
+        .frame(maxHeight: embedded ? nil : .infinity)
     }
 
     private func color(for level: CaptureLogLine.Level) -> Color {

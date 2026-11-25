@@ -70,7 +70,6 @@ final class CaptureService: ObservableObject {
         guard !running else { return false }
         lastError = nil
         exitCode = nil
-        lines.removeAll()
         partialLine = ""
         elapsedSeconds = 0
         wasCanceled = false
@@ -79,6 +78,7 @@ final class CaptureService: ObservableObject {
         syncTitle = nil
         phase = .idle
         pendingLaunch = nil
+        appendSeparator("开始抓取")
 
         let script = repoRoot.appendingPathComponent("scripts/run-all.sh")
         guard FileManager.default.fileExists(atPath: script.path) else {
@@ -298,7 +298,6 @@ final class CaptureService: ObservableObject {
         guard !running else { return false }
         lastError = nil
         exitCode = nil
-        lines.removeAll()
         partialLine = ""
         elapsedSeconds = 0
         wasCanceled = false
@@ -306,7 +305,7 @@ final class CaptureService: ObservableObject {
         phase = .sync
         syncing = true
         syncTitle = title
-        append("── \(title) ──", level: .info)
+        appendSeparator(title)
         return true
     }
 
@@ -370,6 +369,18 @@ final class CaptureService: ObservableObject {
         if lines.count > 4000 {
             lines.removeFirst(lines.count - 4000)
         }
+    }
+
+    /// 分隔多次运行的日志，方便在同一面板里区分。
+    private func appendSeparator(_ title: String) {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium)
+        append("── \(title) · \(stamp) ──", level: .info)
+    }
+
+    /// 手动清空日志面板。
+    func clearLog() {
+        lines.removeAll()
+        partialLine = ""
     }
 
     private func handleTermination(code: Int32) {

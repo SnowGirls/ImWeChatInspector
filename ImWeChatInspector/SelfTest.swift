@@ -134,6 +134,33 @@ enum SelfTest {
             check(false, "找到 emoticon_decrypted.db")
         }
 
+        let chatScan = ChatEmoticonCatalog.scan(from: databases, excluding: [])
+        let chatEmojis = EmoticonItem.sortedNewestFirst(chatScan.items)
+        check(Zstd.isAvailable, "libzstd 可用", Zstd.loadedPath ?? "未找到 libzstd，聊天表情无法解压")
+        check(true, "聊天表情扫描", "\(chatEmojis.count) 项")
+        if let chatItem = chatEmojis.first {
+            let stamp = chatItem.timestampText ?? "无时间"
+            check(chatItem.timestamp != nil, "聊天表情时间", "\(chatItem.md5.prefix(8)) \(stamp)")
+        }
+        if let chatItem = chatEmojis.first,
+           let cacheRoot = detectEmoticonCacheRoot(account: keys?.account, dataRoot: dataRoot),
+           let account = keys?.account,
+           let localKey = EmoticonKeyResolver.resolve(
+               cacheRoot: cacheRoot, account: account, dataRoot: dataRoot
+           ) {
+            let semaphore = DispatchSemaphore(value: 0)
+            var chatBytes = 0
+            Task {
+                let data = await EmojiImageLoader.shared.thumbnailData(
+                    for: chatItem, cacheRoot: cacheRoot, localKey: localKey.key
+                )
+                chatBytes = data?.count ?? 0
+                semaphore.signal()
+            }
+            _ = semaphore.wait(timeout: .now() + 30)
+            check(chatBytes > 0, "聊天表情缩略图解密", "\(chatItem.md5.prefix(8)) \(chatBytes) 字节")
+        }
+
         print(failures == 0 ? "\nSELFTEST OK" : "\nSELFTEST FAILED (\(failures))")
         return failures == 0 ? 0 : 1
     }

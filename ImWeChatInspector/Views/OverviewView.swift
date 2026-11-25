@@ -11,17 +11,14 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 statsGrid
-                if model.accounts.isEmpty {
-                    captureCard
-                }
                 if let status = model.statusMessage {
                     banner(status, systemImage: "exclamationmark.triangle", tint: .orange)
                 }
                 pathsCard
                 requirementsCard
+                captureSection
             }
             .padding(24)
-            .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -32,7 +29,7 @@ struct OverviewView: View {
     }
 
     private var statsGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 140), spacing: 12), count: 4), spacing: 12) {
             statCard(
                 title: "账号",
                 value: accountLabel,
@@ -44,41 +41,14 @@ struct OverviewView: View {
         }
     }
 
-    private var captureCard: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("一键抓取")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("退出WeChat → 注入启动副本 → 在副本里登录 → 自动解密；日志实时输出在“一键抓取”页。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 12)
-
-            if capture.running {
-                ProgressView()
-                    .controlSize(.small)
-                Text("已运行 \(capture.elapsedSeconds)s")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Button {
-                    NavigationState.shared.selection = .capture
-                } label: {
-                    Label("查看日志", systemImage: "text.alignleft")
-                }
-                .controlSize(.small)
-            } else {
-                Button {
-                    capture.beginCapture(model: model)
-                } label: {
-                    Label("开始抓取", systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.repoRoot == nil || model.outRoot == nil)
-            }
+    private var captureSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("一键抓取")
+                .font(.system(size: 13, weight: .semibold))
+            CaptureView(model: model, embedded: true)
         }
         .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -281,6 +251,11 @@ struct OverviewView: View {
                 icon: "signature",
                 title: "首次打开",
                 detail: "App 为 ad-hoc 签名；跨机首次需右键“打开”，或执行 xattr -dr com.apple.quarantine <App 路径>"
+            )
+            requirementRow(
+                icon: "face.smiling",
+                title: "聊天表情",
+                detail: "[可选] 需要zstd从消息库里解压，编译时会查找libzstd.dylib来内置；若无请手动执行 brew install zstd"
             )
 
             Divider()

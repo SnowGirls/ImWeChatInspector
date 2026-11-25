@@ -40,15 +40,12 @@ struct DatabaseOverviewView: View {
                 }
             }
             .padding(24)
-            .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("数据库")
-                .font(.system(size: 26, weight: .bold))
             Text("db_storage 下解密后的 SQLite 库；点击左侧「数据库」可展开各库的表结构")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -56,7 +53,7 @@ struct DatabaseOverviewView: View {
     }
 
     private var statsGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 140), spacing: 12), count: 3), spacing: 12) {
             statCard(title: "解密库", value: "\(model.databases.count)", detail: "*_decrypted.db")
             statCard(title: "分组", value: "\(groups.count)", detail: "按 db_storage 子目录")
             statCard(title: "总大小", value: Self.sizeFormatter.string(fromByteCount: totalBytes), detail: "明文库合计")

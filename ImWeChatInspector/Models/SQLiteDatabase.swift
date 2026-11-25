@@ -316,8 +316,60 @@ final class SQLiteDatabase: @unchecked Sendable {
         }
     }
 
-    func runQuery(_ sql: String, params: [String] = []) throws -> [[SQLValue]] {
+    /// 读取单列 BLOB（如消息库里的压缩 message_content）。
+    func runBlobQuery(_ sql: String, params: [String] = []) throws -> [Data] {
         try withDB { db in
+            let stmt = try Self.makeStatement(db, sql)
+            defer { sqlite3_finalize(stmt) }
+            for (offset, value) in params.enumerated() {
+                Self.bindText(stmt, Int32(offset + 1), value)
+            }
+
+            var blobs: [Data] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                if rc != SQLITE_ROW {
+                    throw SQLiteError.query(String(cString: sqlite3_errmsg(db)))
+                }
+                guard let bytes = sqlite3_column_blob(stmt, 0) else { continue }
+                let count = Int(sqlite3_column_bytes(stmt, 0))
+                if count > 0 {
+                    blobs.append(Data(bytes: bytes, count: count))
+                }
+            }
+            return blobs
+        }
+    }
+
+    /// 读取「整数时间戳 + BLOB」两列（如消息库的 create_time 与压缩 message_content）。
+    func runTimestampedBlobQuery(_ sql: String, params: [String] = []) throws -> [(time: Int64, blob: Data)] {
+        try withDB { db in
+            let stmt = try Self.makeStatement(db, sql)
+            defer { sqlite3_finalize(stmt) }
+            for (offset, value) in params.enumerated() {
+                Self.bindText(stmt, Int32(offset + 1), value)
+            }
+
+            var rows: [(Int64, Data)] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                if rc != SQLITE_ROW {
+                    throw SQLiteError.query(String(cString: sqlite3_errmsg(db)))
+                }
+                let time = sqlite3_column_int64(stmt, 0)
+                guard let bytes = sqlite3_column_blob(stmt, 1) else { continue }
+                let count = Int(sqlite3_column_bytes(stmt, 1))
+                if count > 0 {
+                    rows.append((time, Data(bytes: bytes, count: count)))
+                }
+            }
+            return rows
+        }
+    }
+
+    func runQuery(_ sql: String, params: [String] = []) throws -> [[SQLValue]] {        try withDB { db in
             let stmt = try Self.makeStatement(db, sql)
             defer { sqlite3_finalize(stmt) }
             for (offset, value) in params.enumerated() {

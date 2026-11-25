@@ -1,5 +1,14 @@
 import Foundation
 
+enum EmoticonOrigin: String, Hashable {
+    /// kNonStoreEmoticonTable：收藏的「我的表情」
+    case favorite
+    /// 已下载的表情包
+    case store
+    /// 聊天消息里的表情（仅存在于消息库与本地缓存）
+    case chat
+}
+
 struct EmoticonItem: Identifiable, Hashable {
     let md5: String
     let packageID: String?
@@ -12,14 +21,42 @@ struct EmoticonItem: Identifiable, Hashable {
     let thumbSize: Int?
     let fileOffset: Int?
     let fileSize: Int?
+    let origin: EmoticonOrigin
+    /// 最近一次在聊天里出现的时间（Unix 秒）；表情库本身没有可靠时间字段，未知时为 nil。
+    let timestamp: Int64?
 
     var id: String {
-        (packageID ?? "mine") + ":" + md5
+        (packageID ?? origin.rawValue) + ":" + md5
     }
 
     var displayName: String {
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? String(md5.prefix(8)) : trimmed
+    }
+
+    var timestampText: String? {
+        guard let timestamp, timestamp > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(timestamp))
+            .formatted(date: .abbreviated, time: .shortened)
+    }
+
+    func withTimestamp(_ value: Int64?) -> EmoticonItem {
+        guard let value, value > 0, timestamp == nil else { return self }
+        return EmoticonItem(
+            md5: md5,
+            packageID: packageID,
+            packageName: packageName,
+            caption: caption,
+            aesKey: aesKey,
+            urls: urls,
+            packageCacheID: packageCacheID,
+            thumbOffset: thumbOffset,
+            thumbSize: thumbSize,
+            fileOffset: fileOffset,
+            fileSize: fileSize,
+            origin: origin,
+            timestamp: value
+        )
     }
 
     /// 与 export-wechat-emoji 对齐：用 StickerHub 补全表情包的远端链接（下载链接优先）。
@@ -36,8 +73,22 @@ struct EmoticonItem: Identifiable, Hashable {
             thumbOffset: thumbOffset,
             thumbSize: thumbSize,
             fileOffset: fileOffset,
-            fileSize: fileSize
+            fileSize: fileSize,
+            origin: origin,
+            timestamp: timestamp
         )
+    }
+
+    /// 最新的在最前；没有时间的保持原有相对顺序排在后面（Swift sort 不稳定，需自带序号）。
+    static func sortedNewestFirst(_ items: [EmoticonItem]) -> [EmoticonItem] {
+        items.enumerated()
+            .sorted { lhs, rhs in
+                let l = lhs.element.timestamp ?? 0
+                let r = rhs.element.timestamp ?? 0
+                if l != r { return l > r }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
     }
 }
 
@@ -100,7 +151,9 @@ enum EmoticonCatalog {
                         thumbOffset: nil,
                         thumbSize: nil,
                         fileOffset: nil,
-                        fileSize: nil
+                        fileSize: nil,
+                        origin: .favorite,
+                        timestamp: nil
                     )
                 )
             }
@@ -153,7 +206,9 @@ enum EmoticonCatalog {
                         thumbOffset: integer(row, 3),
                         thumbSize: integer(row, 4),
                         fileOffset: integer(row, 5),
-                        fileSize: integer(row, 6)
+                        fileSize: integer(row, 6),
+                        origin: .store,
+                        timestamp: nil
                     )
                 )
             }

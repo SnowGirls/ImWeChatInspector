@@ -70,6 +70,7 @@
 				1A0000000000000000000003 /* Frameworks */,
 				1A0000000000000000000009 /* Resources */,
 				1A00000000000000000000A1 /* Bundle WeChatSqlcipherKeyDumper */,
+				1A00000000000000000000A2 /* Bundle libzstd */,
 			);
 			buildRules = (
 			);
@@ -145,6 +146,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "set -euo pipefail\nSRC=\"${WEIXIN_DUMPER_ROOT:-$SRCROOT/../WeChatSqlcipherKeyDumper}\"\nDST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/WeChatSqlcipherKeyDumper\"\nif [ ! -f \"$SRC/src/weixin-key-dumper/build-dylib.sh\" ]; then\n  echo \"warning: WeChatSqlcipherKeyDumper not found at $SRC; capture will be unavailable\" >&2\n  exit 0\nfi\nbash \"$SRC/src/weixin-key-dumper/build-dylib.sh\" >/dev/null\nrm -rf \"$DST\"\nmkdir -p \"$DST/scripts\" \"$DST/build\"\ncp -R \"$SRC/scripts/.\" \"$DST/scripts/\"\ncp \"$SRC/build/weixin-key-dumper.dylib\" \"$DST/build/weixin-key-dumper.dylib\"\nfind \"$DST\" -name '.DS_Store' -delete\nHASH=\"$(cd \"$DST\" && find scripts build -type f -print0 | sort -z | xargs -0 shasum | shasum | awk '{print $1}')\"\nprintf '%s\\n' \"$HASH\" > \"$DST/.pipeline-version\"\n";
+		};
+		1A00000000000000000000A2 /* Bundle libzstd */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle libzstd";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nNAME=\"libzstd.1.dylib\"\nSRC=\"\"\nfor c in \"$SRCROOT/Support/$NAME\" \"/opt/homebrew/opt/zstd/lib/$NAME\" \"/usr/local/opt/zstd/lib/$NAME\" \"/opt/homebrew/lib/$NAME\" \"/usr/local/lib/$NAME\"; do\n  if [ -f \"$c\" ]; then SRC=\"$c\"; break; fi\ndone\nif [ -z \"$SRC\" ]; then\n  echo \"warning: libzstd not found; chat emoticons will need Homebrew zstd at runtime\" >&2\n  exit 0\nfi\nDST=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nmkdir -p \"$DST\"\ncp -f \"$SRC\" \"$DST/$NAME\"\ncodesign --force --sign - --timestamp=none \"$DST/$NAME\" >/dev/null 2>&1 || true\necho \"bundled libzstd: $SRC -> $DST/$NAME\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

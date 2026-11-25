@@ -10,8 +10,10 @@
 
 - **账号概览**：识别本地导出的账号目录，读取账号信息与头像。
 - **数据库浏览**：展开库与表，分页表格（100 行/页）、文本列过滤、导出 CSV。
-- **Emoji 表情**：按「全部 / 我的表情 / 表情包」筛选，多选后导出原图（png/gif/jpg/webp）。
-- **一键抓取**：拉起内置的抓取流水线，捕获密钥、镜像并解密数据库（依赖 `WeChatSqlcipherKeyDumper`）。
+- **Emoji 表情**：按「全部 / 我的表情 / 聊天表情 / 表情包」筛选，按时间倒序（最新在前），多选后导出原图（png/gif/jpg/webp）。
+  聊天表情来自消息库（`local_type = 47`），与 `emoticon.db` 重复的以 `emoticon.db` 为准。
+- **一键抓取**：位于概览页下半部分，拉起内置的抓取流水线，捕获密钥、镜像并解密数据库（依赖 `WeChatSqlcipherKeyDumper`）；日志连续追加。
+- **设置**：可开关「刷新后自动复制最新聊天表情」（默认开启）。
 
 ## 构建
 
@@ -33,10 +35,10 @@ App 首次运行时复制到 `~/Library/Application Support/ImWeChatInspector/We
 
 ## 使用
 
-1. **概览**：抓取工具固定使用 App 内置流水线；数据目录默认 `~/Library/Application Support/ImWeChatInspector/out/`。
-2. **一键抓取**：App 会提示退出原版 WeChat，随后以 `DYLD_INSERT_LIBRARIES=weixin-key-dumper.dylib` 启动一个 WeChat runtime 副本；在副本里登录并打开几个会话后，脚本捕获密钥、镜像并解密，App 自动刷新。
-3. **数据库**：在侧边栏展开库与表，右侧浏览、过滤、导出 CSV。
-4. **Emoji 表情**：多选后导出表情原图。
+1. **概览**：抓取工具固定使用 App 内置流水线；数据目录默认 `~/Library/Application Support/ImWeChatInspector/out/`。概览页下半部分即「一键抓取」，点「开始抓取」后会提示退出原版 WeChat，随后以 `DYLD_INSERT_LIBRARIES=weixin-key-dumper.dylib` 启动一个 WeChat runtime 副本；在副本里登录并打开几个会话后，脚本捕获密钥、镜像并解密，App 自动刷新。
+2. **数据库**：在侧边栏展开库与表，右侧浏览、过滤、导出 CSV。
+3. **Emoji 表情**：多选后导出表情原图。
+4. **设置**：开关刷新后自动复制最新聊天表情。
 
 ## 数据与安全
 
@@ -51,6 +53,7 @@ App 首次运行时复制到 `~/Library/Application Support/ImWeChatInspector/We
 - FTS 虚拟表（`*_fts`）依赖 WeChat 私有分词器，用系统 SQLite 查询会报 `SQL logic error`；导出不受影响。
 - 表格里的 BLOB 只显示字节数，CSV 中为 `<blob N bytes>` 占位。
 - 表情缓存镜像是抓取时的快照，之后新下载的表情需重新抓取才能本地预览。
+- 聊天表情依赖 libzstd 解压消息：构建时会把 libzstd 打进 `Contents/Frameworks`（构建机需装 Homebrew `zstd`，或自备 `Support/libzstd.1.dylib`），运行时优先加载 App 内置副本；未缓存到本地缩略图的表情会显示「无预览」。
 - 抓取最多等 900 秒（可调整），超时后已捕获的部分仍会保存。
 
 ## 自检

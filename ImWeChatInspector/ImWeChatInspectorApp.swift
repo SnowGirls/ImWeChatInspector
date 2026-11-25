@@ -16,6 +16,7 @@ struct ImWeChatInspectorApp: App {
                 : arguments.contains("--page-emoji") ? "emoji"
                 : arguments.contains("--page-capture") ? "capture"
                 : arguments.contains("--page-databases") ? "databases"
+                : arguments.contains("--page-settings") ? "settings"
                 : arguments.contains("--page-root-databases") ? "root-databases"
                 : arguments.contains("--page-root") ? "root" : "overview"
             WorkspaceModel.shared.bootstrap()
@@ -39,6 +40,8 @@ struct ImWeChatInspectorApp: App {
                 content = AnyView(CaptureView(model: WorkspaceModel.shared))
             case "databases":
                 content = AnyView(DatabaseOverviewView(model: WorkspaceModel.shared))
+            case "settings":
+                content = AnyView(SettingsView())
             case "root":
                 content = AnyView(RootView())
             case "root-databases":

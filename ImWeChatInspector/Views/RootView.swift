@@ -3,9 +3,9 @@ import AppKit
 
 enum BrowserSelection: Hashable {
     case overview
-    case capture
     case databases
     case emoji
+    case settings
     case table(dbID: String, tableName: String)
 }
 
@@ -13,6 +13,12 @@ enum BrowserSelection: Hashable {
 final class NavigationState: ObservableObject {
     static let shared = NavigationState()
     @Published var selection: BrowserSelection? = .overview
+    /// Emoji 页筛选放在页面外，切换页面销毁视图后仍能保留。
+    @Published var emojiFilter: String = defaultEmojiFilter
+
+    static let defaultEmojiFilter = ProcessInfo.processInfo.arguments.contains("--emoji-chat")
+        ? "__chat__"
+        : "__mine__"
 }
 
 struct RootView: View {
@@ -33,9 +39,6 @@ struct RootView: View {
                 Label("概览", systemImage: "gauge.with.dots.needle.50percent")
                     .padding(.leading, -8)
                     .tag(BrowserSelection.overview)
-                Label("一键抓取", systemImage: "antenna.radiowaves.left.and.right")
-                    .padding(.leading, -8)
-                    .tag(BrowserSelection.capture)
 
                 databaseSectionHeader
 
@@ -49,27 +52,36 @@ struct RootView: View {
                 Label("Emoji 表情", systemImage: "face.smiling")
                     .padding(.leading, -8)
                     .tag(BrowserSelection.emoji)
+
+                Label("设置", systemImage: "gearshape")
+                    .padding(.leading, -8)
+                    .tag(BrowserSelection.settings)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
         } detail: {
             detailView
                 .navigationTitle(title(for: navigation.selection))
+                .overlay(alignment: .bottom) { refreshBanner }
         }
         .task { model.bootstrap() }
         .toolbar {
             ToolbarItem {
-                if model.sandboxSyncing || model.localRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Button {
-                        model.syncSandboxAndRescan()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("同步沙盒最新数据并重新扫描")
+                let busy = model.sandboxSyncing || model.localRefreshing
+                Button {
+                    model.syncSandboxAndRescan()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .rotationEffect(.degrees(busy ? 360 : 0))
+                        .animation(
+                            busy
+                                ? .linear(duration: 1).repeatForever(autoreverses: false)
+                                : .default,
+                            value: busy
+                        )
                 }
+                .disabled(busy)
+                .help(busy ? "正在同步沙盒数据…" : "同步沙盒最新数据并重新扫描")
             }
             ToolbarItem {
                 Button {
@@ -168,12 +180,12 @@ struct RootView: View {
         switch navigation.selection {
         case .overview, nil:
             OverviewView(model: model)
-        case .capture:
-            CaptureView(model: model)
         case .databases:
             DatabaseOverviewView(model: model)
         case .emoji:
             EmojiGridView(model: model)
+        case .settings:
+            SettingsView()
         case let .table(dbID, tableName):
             if let database = model.databases.first(where: { $0.id == dbID }) {
                 TableBrowserView(database: database, tableName: tableName)
@@ -188,10 +200,76 @@ struct RootView: View {
     private func title(for selection: BrowserSelection?) -> String {
         switch selection {
         case .overview, nil: return "I'm WeChat Inspector"
-        case .capture: return "一键抓取"
         case .databases: return "数据库"
         case .emoji: return "Emoji 表情"
+        case .settings: return "设置"
         case let .table(_, tableName): return tableName
+        }
+    }
+
+    @ViewBuilder
+    private var refreshBanner: some View {
+        if let notice = model.refreshNotice {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: icon(for: notice.level))
+                    .foregroundStyle(color(for: notice.level))
+                Text(notice.text)
+                    .font(.system(size: 12))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if notice.level == .error {
+                    Button("查看日志") {
+                        navigation.selection = .overview
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12))
+                }
+                Button {
+                    model.refreshNotice = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("关闭提示")
+            }
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(color(for: notice.level).opacity(0.35), lineWidth: 1)
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+            .task(id: notice.id) {
+                guard notice.level != .error else { return }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, model.refreshNotice?.id == notice.id else { return }
+                // 同步/解密仍在进行时保留提示，等结束时的结果覆盖它。
+                guard !model.sandboxSyncing, !model.localRefreshing else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    model.refreshNotice = nil
+                }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func icon(for level: RefreshNotice.Level) -> String {
+        switch level {
+        case .info: return "arrow.triangle.2.circlepath"
+        case .success: return "checkmark.circle.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func color(for level: RefreshNotice.Level) -> Color {
+        switch level {
+        case .info: return .accentColor
+        case .success: return .green
+        case .error: return .orange
         }
     }
 

@@ -1,10 +1,28 @@
 import Foundation
+import AppKit
+
+/// 顶栏刷新等后台操作的即时反馈，独立于 statusMessage（后者会在 rescan 时被清空）。
+struct RefreshNotice: Identifiable, Equatable {
+    enum Level {
+        case info
+        case success
+        case error
+    }
+
+    let id = UUID()
+    let text: String
+    let level: Level
+
+    static func == (lhs: RefreshNotice, rhs: RefreshNotice) -> Bool { lhs.id == rhs.id }
+}
 
 @MainActor
 final class WorkspaceModel: ObservableObject {
     static let shared = WorkspaceModel()
 
     private static let selectedAccountKey = "selectedAccount"
+    /// 设置页：刷新完成后是否自动复制最新的聊天表情。
+    static let autoCopyChatEmojiKey = "autoCopyLatestChatEmoji"
 
     @Published var repoRoot: URL?
     @Published private(set) var outRoot: URL?
@@ -25,10 +43,16 @@ final class WorkspaceModel: ObservableObject {
     @Published var emoticonAccessDenied = false
     /// 每次 rescan（含顶栏刷新同步）自增，驱动依赖磁盘数据的页面重新加载。
     @Published private(set) var dataRevision = 0
+    /// 顶栏刷新等操作的即时提示（成功/失败/进行中），全局可见。
+    @Published var refreshNotice: RefreshNotice?
 
     private let defaults = UserDefaults.standard
     private var didBootstrap = false
     private var emoticonKeyTask: Task<Void, Never>?
+
+    var autoCopyLatestChatEmoji: Bool {
+        defaults.object(forKey: Self.autoCopyChatEmojiKey) as? Bool ?? true
+    }
 
     var emoticonDatabase: DatabaseEntry? {
         CatalogScanner.emoticonDatabase(in: databases)
@@ -116,6 +140,7 @@ final class WorkspaceModel: ObservableObject {
         let capture = CaptureService.shared
         guard capture.beginSync("概览刷新：解密本地已同步数据（不读取WeChat沙盒）") else {
             statusMessage = "已有抓取或同步任务正在运行，请稍后再试"
+            notify("已有抓取或同步任务正在运行，请稍后再试", level: .error)
             return
         }
         localRefreshing = true
@@ -124,6 +149,7 @@ final class WorkspaceModel: ObservableObject {
         guard let repoRoot, let dataRoot else {
             capture.note("抓取流水线不可用，仅重新扫描本地数据", level: .warning)
             capture.endSync()
+            notify("抓取流水线不可用，仅重新扫描本地数据", level: .error)
             rescan()
             return
         }
@@ -131,6 +157,7 @@ final class WorkspaceModel: ObservableObject {
         guard FileManager.default.fileExists(atPath: decryptScript.path) else {
             capture.note("未找到 decrypt-dbs.sh，仅重新扫描本地数据", level: .warning)
             capture.endSync()
+            notify("未找到 decrypt-dbs.sh，仅重新扫描本地数据", level: .error)
             rescan()
             return
         }
@@ -140,6 +167,7 @@ final class WorkspaceModel: ObservableObject {
 
         capture.note("解密目标：\(dataRoot.path)")
         statusMessage = "正在解密本地已同步的数据…"
+        notify("正在解密本地已同步的数据…", level: .info)
         let result = await Self.runLoggedStep(
             capture,
             script: decryptScript,
@@ -148,11 +176,19 @@ final class WorkspaceModel: ObservableObject {
         )
         if result.code != 0 {
             capture.note("解密脚本退出，code=\(result.code)", level: .error)
-            statusMessage = "本地解密失败，详见「一键抓取」日志"
+            statusMessage = "本地解密失败，详见概览页的日志"
+            notify("本地解密失败，详见概览页的日志", level: .error)
+            rescan()
         } else {
             capture.note("本地解密完成，已重新扫描", level: .success)
+            rescan()
+            if autoCopyLatestChatEmoji, let copied = await copyLatestChatEmoji() {
+                capture.note("已复制最新聊天表情：\(copied.md5.prefix(8))", level: .success)
+                notify("本地数据已解密并重新扫描，已复制最新聊天表情（\(copied.timestampText ?? "无时间")）", level: .success)
+            } else {
+                notify("本地数据已解密并重新扫描", level: .success)
+            }
         }
-        rescan()
     }
 
     func rescan() {
@@ -162,7 +198,7 @@ final class WorkspaceModel: ObservableObject {
             databases = []
             keysInfo = nil
             statusMessage = accounts.isEmpty
-                ? "尚未抓取数据：请先在“一键抓取”里导出当前WeChat账号"
+                ? "尚未抓取数据：请先在概览页的“一键抓取”里导出当前WeChat账号"
                 : "请选择一个账号"
             return
         }
@@ -195,14 +231,17 @@ final class WorkspaceModel: ObservableObject {
         let capture = CaptureService.shared
         guard capture.beginSync("顶栏刷新：同步WeChat沙盒数据") else {
             statusMessage = "已有抓取或同步任务正在运行，请稍后再试"
+            notify("已有抓取或同步任务正在运行，请稍后再试", level: .error)
             return
         }
         sandboxSyncing = true
         defer { sandboxSyncing = false }
+        notify("正在同步 WeChat 沙盒数据…", level: .info)
 
         guard let outRoot, let repoRoot, !accounts.isEmpty else {
             capture.note("没有已抓取的账号目录，跳过同步", level: .warning)
             capture.endSync()
+            notify("没有已抓取的账号目录，跳过同步。请先在概览页的「一键抓取」导出账号数据。", level: .error)
             rescan()
             return
         }
@@ -211,15 +250,17 @@ final class WorkspaceModel: ObservableObject {
         guard FileManager.default.fileExists(atPath: syncScript.path) else {
             capture.note("旧版流水线没有同步脚本，仅重新扫描本地数据", level: .warning)
             capture.endSync()
+            notify("旧版流水线没有同步脚本，仅重新扫描本地数据", level: .error)
             rescan()
             return
         }
 
         let docs = Self.sandboxDocumentsDirectory()
         guard let target = sandboxSyncTarget(outRoot: outRoot) else {
-            capture.note("沙盒登录的账号尚未抓取过，请先在「一键抓取」里导出该账号", level: .error)
+            capture.note("沙盒登录的账号尚未抓取过，请先在概览页的「一键抓取」里导出该账号", level: .error)
             capture.endSync()
-            statusMessage = "沙盒登录的账号尚未抓取过：请先在「一键抓取」里导出该账号，再同步"
+            statusMessage = "沙盒登录的账号尚未抓取过：请先在概览页的「一键抓取」里导出该账号，再同步"
+            notify("沙盒登录的账号尚未抓取过：请先在概览页的「一键抓取」里导出该账号，再同步", level: .error)
             rescan()
             return
         }
@@ -236,6 +277,7 @@ final class WorkspaceModel: ObservableObject {
             capture.note(CaptureService.commandLine(script: decryptScript, arguments: decryptArguments), level: .info)
             capture.endSync()
             statusMessage = "无法读取WeChat沙盒数据，同步未执行。请授予「完全磁盘访问权限」后重试。"
+            notify("无法读取WeChat沙盒数据，同步未执行。请授予「完全磁盘访问权限」后重试。", level: .error)
             rescan()
             return
         }
@@ -245,6 +287,7 @@ final class WorkspaceModel: ObservableObject {
 
         capture.note("同步目标：\(target.path)")
         statusMessage = "正在从沙盒同步 \(target.lastPathComponent) 的数据…"
+        notify("正在从沙盒同步 \(target.lastPathComponent) 的数据…", level: .info)
         let sync = await Self.runLoggedStep(
             capture,
             script: syncScript,
@@ -253,7 +296,8 @@ final class WorkspaceModel: ObservableObject {
         )
         guard sync.code == 0 else {
             capture.note("沙盒同步脚本退出，code=\(sync.code)", level: .error)
-            statusMessage = "沙盒同步失败，详见「一键抓取」日志"
+            statusMessage = "沙盒同步失败，详见概览页的日志"
+            notify("沙盒同步失败，详见概览页的日志", level: .error)
             rescan()
             return
         }
@@ -264,12 +308,14 @@ final class WorkspaceModel: ObservableObject {
             capture.note(CaptureService.commandLine(script: syncScript, arguments: syncArguments), level: .info)
             capture.note(CaptureService.commandLine(script: decryptScript, arguments: decryptArguments), level: .info)
             statusMessage = "沙盒同步没有复制到任何数据库：请授予「完全磁盘访问权限」后重试。"
+            notify("沙盒同步没有复制到任何数据库：请授予「完全磁盘访问权限」后重试。", level: .error)
             rescan()
             return
         }
 
         capture.note("同步完成，正在解密数据库…")
         statusMessage = "同步完成，正在解密数据库…"
+        notify("同步完成，正在解密数据库…", level: .info)
         let decrypt = await Self.runLoggedStep(
             capture,
             script: decryptScript,
@@ -278,11 +324,57 @@ final class WorkspaceModel: ObservableObject {
         )
         if decrypt.code != 0 {
             capture.note("解密脚本退出，code=\(decrypt.code)", level: .error)
-            statusMessage = "解密失败，详见「一键抓取」日志"
+            statusMessage = "解密失败，详见概览页的日志"
+            notify("解密失败，详见概览页的日志", level: .error)
+            rescan()
         } else {
             capture.note("同步与解密完成", level: .success)
+            rescan()
+            if autoCopyLatestChatEmoji, let copied = await copyLatestChatEmoji() {
+                capture.note("已复制最新聊天表情：\(copied.md5.prefix(8))", level: .success)
+                notify("同步与解密完成，已复制最新聊天表情（\(copied.timestampText ?? "无时间")）", level: .success)
+            } else {
+                notify("同步与解密完成，数据已是最新", level: .success)
+            }
         }
-        rescan()
+    }
+
+    /// 同时更新概览页状态与全局提示条。
+    private func notify(_ text: String, level: RefreshNotice.Level) {
+        refreshNotice = RefreshNotice(text: text, level: level)
+    }
+
+    /// 刷新完成后自动把最新的聊天表情复制到剪贴板，省去用户再去 Emoji 页手动复制。
+    /// 没有聊天表情、未找到本地缓存密钥或图片无法解码时返回 nil。
+    func copyLatestChatEmoji() async -> EmoticonItem? {
+        guard let cacheRoot = emoticonCacheRoot else { return nil }
+        if emoticonLocalKey == nil {
+            resolveEmoticonLocalKey()
+            await emoticonKeyTask?.value
+        }
+        guard let localKey = emoticonLocalKey else { return nil }
+
+        let databases = self.databases
+        let emoticonDatabase = self.emoticonDatabase
+        let newest: EmoticonItem? = await Task.detached(priority: .userInitiated) {
+            var known = Set<String>()
+            if let emoticonDatabase, let items = try? EmoticonCatalog.load(from: emoticonDatabase) {
+                known = Set(items.map(\.md5))
+            }
+            let scan = ChatEmoticonCatalog.scan(from: databases, excluding: known)
+            return EmoticonItem.sortedNewestFirst(scan.items).first
+        }.value
+
+        guard let item = newest,
+              let fileURL = await EmojiImageLoader.shared.cachedImageFile(
+                  for: item, cacheRoot: cacheRoot, localKey: localKey
+              )
+        else { return nil }
+
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([fileURL as NSURL]) else { return nil }
+        return item
     }
 
     private static func runLoggedStep(
