@@ -25,6 +25,8 @@ struct RootView: View {
     @ObservedObject private var model = WorkspaceModel.shared
     @ObservedObject private var navigation = NavigationState.shared
     @State private var databasesExpanded: Bool
+    @State private var toast: String?
+    @State private var toastToken = 0
 
     init(selection: BrowserSelection? = nil, databasesExpanded: Bool = false) {
         if let selection {
@@ -63,6 +65,7 @@ struct RootView: View {
             detailView
                 .navigationTitle(title(for: navigation.selection))
                 .overlay(alignment: .bottom) { refreshBanner }
+                .overlay(alignment: .topTrailing) { toastView }
         }
         .task { model.bootstrap() }
         .toolbar {
@@ -85,11 +88,11 @@ struct RootView: View {
             }
             ToolbarItem {
                 Button {
-                    revealDataRoot()
+                    revealWorkRoot()
                 } label: {
                     Image(systemName: "folder")
                 }
-                .help("在 Finder 中打开数据目录")
+                .help("在 Finder 中打开工作目录")
             }
         }
     }
@@ -213,18 +216,8 @@ struct RootView: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: icon(for: notice.level))
                     .foregroundStyle(color(for: notice.level))
-                Text(notice.text)
-                    .font(.system(size: 12))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                noticeText(notice)
                 Spacer(minLength: 8)
-                if notice.level == .error {
-                    Button("查看日志") {
-                        navigation.selection = .overview
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: 12))
-                }
                 Button {
                     model.refreshNotice = nil
                 } label: {
@@ -257,6 +250,88 @@ struct RootView: View {
         }
     }
 
+    @ViewBuilder
+    private func noticeText(_ notice: RefreshNotice) -> some View {
+        if let command = notice.copyCommand, let split = copySplit(in: notice.text) {
+            // 空间够时保持单行；窗口太窄时退回两行，避免文字被截断。
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    Text(split.prefix).textSelection(.enabled).fixedSize()
+                    copyButton(command)
+                    Text(split.suffix).textSelection(.enabled).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(split.prefix)
+                        .textSelection(.enabled)
+                    HStack(spacing: 3) {
+                        copyButton(command)
+                        Text(split.suffix)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(notice.text)
+                .font(.system(size: 12))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func copyButton(_ command: String) -> some View {
+        Button {
+            copySyncCommand(command)
+        } label: {
+            (Text("复制") + Text(" ") + Text(Image(systemName: "square.on.square")))
+                .foregroundStyle(Color.accentColor)
+        }
+        .buttonStyle(.plain)
+        .help("复制同步命令")
+        .accessibilityLabel("复制同步命令")
+    }
+
+    /// 把提示文案按「复制」切成前后两段，供中间插入可点击的复制控件。
+    private func copySplit(in text: String) -> (prefix: String, suffix: String)? {
+        guard let range = text.range(of: "复制") else { return nil }
+        return (String(text[..<range.lowerBound]), String(text[range.upperBound...]))
+    }
+
+    @ViewBuilder
+    private var toastView: some View {
+        if let toast {
+            Text(toast)
+                .font(.system(size: 11))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .padding(12)
+                .transition(.opacity)
+        }
+    }
+
+    private func copySyncCommand(_ command: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if pasteboard.setString(command, forType: .string) {
+            showToast("同步命令已复制")
+        } else {
+            showToast("复制失败，请手动复制")
+        }
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.15)) { toast = message }
+        toastToken &+= 1
+        let token = toastToken
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard token == toastToken else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { toast = nil }
+        }
+    }
+
     private func icon(for level: RefreshNotice.Level) -> String {
         switch level {
         case .info: return "arrow.triangle.2.circlepath"
@@ -273,10 +348,10 @@ struct RootView: View {
         }
     }
 
-    private func revealDataRoot() {
-        guard let dataRoot = model.dataRoot else { return }
-        if FileManager.default.fileExists(atPath: dataRoot.path) {
-            NSWorkspace.shared.open(dataRoot)
+    private func revealWorkRoot() {
+        guard let outRoot = model.outRoot else { return }
+        if FileManager.default.fileExists(atPath: outRoot.path) {
+            NSWorkspace.shared.open(outRoot)
         }
     }
 }

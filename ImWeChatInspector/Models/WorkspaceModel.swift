@@ -12,6 +12,14 @@ struct RefreshNotice: Identifiable, Equatable {
     let id = UUID()
     let text: String
     let level: Level
+    /// 可直接复制到终端重试的备用命令；存在时横幅内提供「复制」按钮。
+    let copyCommand: String?
+
+    init(text: String, level: Level, copyCommand: String? = nil) {
+        self.text = text
+        self.level = level
+        self.copyCommand = copyCommand
+    }
 
     static func == (lhs: RefreshNotice, rhs: RefreshNotice) -> Bool { lhs.id == rhs.id }
 }
@@ -23,6 +31,8 @@ final class WorkspaceModel: ObservableObject {
     private static let selectedAccountKey = "selectedAccount"
     /// 设置页：刷新完成后是否自动复制最新的聊天表情。
     static let autoCopyChatEmojiKey = "autoCopyLatestChatEmoji"
+    /// 上次同步因权限失败时提示的终端命令（供账号行「复制」按钮复用）。
+    private static let savedSyncCommandKey = "savedSyncCommand"
 
     @Published var repoRoot: URL?
     @Published private(set) var outRoot: URL?
@@ -45,6 +55,8 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var dataRevision = 0
     /// 顶栏刷新等操作的即时提示（成功/失败/进行中），全局可见。
     @Published var refreshNotice: RefreshNotice?
+    /// 上次同步因权限失败时保存的终端命令；非空时账号行显示「复制」按钮。
+    @Published private(set) var savedSyncCommand: String?
 
     private let defaults = UserDefaults.standard
     private var didBootstrap = false
@@ -90,6 +102,7 @@ final class WorkspaceModel: ObservableObject {
         // Application Support），不再探测本地源码仓库。
         defaults.removeObject(forKey: "repoRoot")
         repoRoot = PipelineInstaller.installIfNeeded()
+        savedSyncCommand = defaults.string(forKey: Self.savedSyncCommandKey)
 
         let root = PipelineInstaller.dataRoot
         outRoot = root
@@ -271,13 +284,16 @@ final class WorkspaceModel: ObservableObject {
 
         guard Self.sandboxSourceIsReadable(docs) else {
             emoticonAccessDenied = true
+            let syncCommand = CaptureService.commandLine(script: syncScript, arguments: syncArguments)
+            saveSyncCommand(syncCommand)
             capture.note("无法读取WeChat沙盒数据。请为 ImWeChatInspector 授予「完全磁盘访问权限」后重试（Xcode 重新构建后可能需要重新授权）。", level: .error)
             capture.note("也可以在终端手动执行下面的命令（终端同样需要完全磁盘访问权限，且已安装 sqlcipher）：", level: .info)
-            capture.note(CaptureService.commandLine(script: syncScript, arguments: syncArguments), level: .info)
+            capture.note(syncCommand, level: .info)
             capture.note(CaptureService.commandLine(script: decryptScript, arguments: decryptArguments), level: .info)
             capture.endSync()
-            statusMessage = "无法读取WeChat沙盒数据，同步未执行。请授予「完全磁盘访问权限」后重试。"
-            notify("无法读取WeChat沙盒数据，同步未执行。请授予「完全磁盘访问权限」后重试。", level: .error)
+            let message = "无法读取WeChat沙盒数据，请授予「完全磁盘访问权限」后重试，或复制命令到Terminal终端执行。"
+            statusMessage = message
+            notify(message, level: .error, copyCommand: syncCommand)
             rescan()
             return
         }
@@ -329,6 +345,7 @@ final class WorkspaceModel: ObservableObject {
             rescan()
         } else {
             capture.note("同步与解密完成", level: .success)
+            clearSavedSyncCommand()
             rescan()
             if autoCopyLatestChatEmoji, let copied = await copyLatestChatEmoji() {
                 capture.note("已复制最新聊天表情：\(copied.md5.prefix(8))", level: .success)
@@ -340,8 +357,19 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// 同时更新概览页状态与全局提示条。
-    private func notify(_ text: String, level: RefreshNotice.Level) {
-        refreshNotice = RefreshNotice(text: text, level: level)
+    private func notify(_ text: String, level: RefreshNotice.Level, copyCommand: String? = nil) {
+        refreshNotice = RefreshNotice(text: text, level: level, copyCommand: copyCommand)
+    }
+
+    private func saveSyncCommand(_ command: String) {
+        savedSyncCommand = command
+        defaults.set(command, forKey: Self.savedSyncCommandKey)
+    }
+
+    private func clearSavedSyncCommand() {
+        guard savedSyncCommand != nil else { return }
+        savedSyncCommand = nil
+        defaults.removeObject(forKey: Self.savedSyncCommandKey)
     }
 
     /// 刷新完成后自动把最新的聊天表情复制到剪贴板，省去用户再去 Emoji 页手动复制。

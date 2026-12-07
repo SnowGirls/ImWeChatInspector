@@ -12,7 +12,6 @@ struct CaptureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
-            targetRow
             controlRow
             statusRow
             logConsole
@@ -25,44 +24,6 @@ struct CaptureView: View {
         Text("退出WeChat → 启动脚本注入WeChat副本 → 在Wechat副本里登录 → 自动解密。")
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
-    }
-
-    private var targetRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Text("工作目录")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 60, alignment: .leading)
-                Text(model.outRoot?.path ?? "未设置")
-                    .font(.system(size: 11, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .textSelection(.enabled)
-                Spacer()
-                Button {
-                    if let outRoot = model.outRoot {
-                        NSWorkspace.shared.open(outRoot)
-                    }
-                } label: {
-                    Label("打开", systemImage: "folder")
-                }
-                .controlSize(.small)
-                .disabled(model.outRoot == nil)
-            }
-            HStack(spacing: 10) {
-                Text("当前账号")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 60, alignment: .leading)
-                Text(model.selectedAccount ?? "尚未抓取")
-                    .font(.system(size: 11, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                Spacer()
-            }
-        }
     }
 
     private var controlRow: some View {

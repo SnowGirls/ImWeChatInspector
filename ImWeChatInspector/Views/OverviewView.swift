@@ -6,6 +6,8 @@ struct OverviewView: View {
     @ObservedObject private var capture = CaptureService.shared
     @State private var showAccountMenu = false
     @State private var hoveredAccount: String?
+    @State private var toast: String?
+    @State private var toastToken = 0
 
     var body: some View {
         ScrollView {
@@ -21,6 +23,7 @@ struct OverviewView: View {
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .overlay(alignment: .topTrailing) { toastView }
     }
 
     private var accountLabel: String {
@@ -140,6 +143,17 @@ struct OverviewView: View {
                         .lineLimit(1)
                 }
 
+                if let command = model.savedSyncCommand {
+                    Button {
+                        copySavedSyncCommand(command)
+                    } label: {
+                        Label("复制", systemImage: "square.on.square")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("复制上次同步失败时提示的终端命令")
+                }
+
                 if model.localRefreshing {
                     ProgressView()
                         .controlSize(.small)
@@ -157,6 +171,40 @@ struct OverviewView: View {
 
                 Spacer()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var toastView: some View {
+        if let toast {
+            Text(toast)
+                .font(.system(size: 11))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .padding(12)
+                .transition(.opacity)
+        }
+    }
+
+    private func copySavedSyncCommand(_ command: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if pasteboard.setString(command, forType: .string) {
+            showToast("同步命令已复制")
+        } else {
+            showToast("复制失败，请手动复制")
+        }
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.15)) { toast = message }
+        toastToken &+= 1
+        let token = toastToken
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard token == toastToken else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { toast = nil }
         }
     }
 

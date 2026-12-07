@@ -10,6 +10,8 @@ enum ChatEmoticonCatalog {
         var items: [EmoticonItem] = []
         /// md5 -> 最近一次出现的 Unix 秒，用于按时间排序（收藏也能借此补全时间）。
         var times: [String: Int64] = [:]
+        /// md5 -> cdnurl（收到的表情可能不在本地缓存，导出/预览时需要下载兜底）。
+        var urls: [String: String] = [:]
     }
 
     /// `excluding` 传入 emoticon.db 里已有的 md5：收藏/表情包优先，聊天表情只补缺。
@@ -29,10 +31,14 @@ enum ChatEmoticonCatalog {
                 ) else { continue }
 
                 for row in rows {
-                    guard let md5 = md5(of: row.blob) else { continue }
+                    guard let parsed = parse(row.blob) else { continue }
+                    let md5 = parsed.md5
                     let time = row.time > 0 ? row.time : nil
                     if let time {
                         result.times[md5] = max(result.times[md5] ?? 0, time)
+                    }
+                    if let url = parsed.cdnURL {
+                        result.urls[md5] = url
                     }
                     guard seen.insert(md5).inserted else { continue }
                     result.items.append(
@@ -42,7 +48,7 @@ enum ChatEmoticonCatalog {
                             packageName: "聊天表情",
                             caption: "",
                             aesKey: nil,
-                            urls: [],
+                            urls: parsed.cdnURL.map { [$0] } ?? [],
                             packageCacheID: nil,
                             thumbOffset: nil,
                             thumbSize: nil,
@@ -68,7 +74,7 @@ enum ChatEmoticonCatalog {
         }
     }
 
-    private static func md5(of content: Data) -> String? {
+    private static func parse(_ content: Data) -> (md5: String, cdnURL: String?)? {
         let raw: Data
         if Zstd.isZstd(content) {
             guard let decompressed = Zstd.decompress(content) else { return nil }
@@ -77,12 +83,28 @@ enum ChatEmoticonCatalog {
             raw = content
         }
         guard let xml = String(data: raw, encoding: .utf8) else { return nil }
-        return parseMD5(xml)
+        guard let md5 = parseMD5(xml) else { return nil }
+        return (md5, cdnURL(from: xml))
     }
 
     private static let emojiPattern = try! NSRegularExpression(
         pattern: "<emoji[^>]*\\bmd5=\"([0-9a-fA-F]{32})\""
     )
+
+    /// 收到的/移动端发来的表情才有 cdnurl；桌面端自己发的极简 XML 里没有。
+    private static let cdnURLPattern = try! NSRegularExpression(
+        pattern: "\\bcdnurl\\s*=\\s*\"([^\"]+)\""
+    )
+
+    private static func cdnURL(from xml: String) -> String? {
+        let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
+        guard let match = cdnURLPattern.firstMatch(in: xml, range: range),
+              let urlRange = Range(match.range(at: 1), in: xml)
+        else { return nil }
+        return xml[urlRange]
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&#38;", with: "&")
+    }
 
     private static func parseMD5(_ xml: String) -> String? {
         let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
